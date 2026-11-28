@@ -1,7 +1,9 @@
 import argparse
 import json
+import os
 import subprocess
 import time
+from getpass import getpass
 from pathlib import Path
 from tempfile import mkdtemp
 from urllib.error import HTTPError, URLError
@@ -61,6 +63,7 @@ def main():
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Installed Ollama model")
     parser.add_argument("--target-unit", help="Optional unit for the target column")
     parser.add_argument("--max-turns", type=int, default=8)
+    parser.add_argument("--gateway-url", help="MarkhorGate base URL ending in /v1")
     args = parser.parse_args()
 
     dataset = args.dataset or input("Dataset path: ")
@@ -74,12 +77,24 @@ def main():
     if args.max_turns < 1:
         parser.error("--max-turns must be at least 1.")
 
-    ensure_ollama(args.model)
+    api_key = None
+    if args.gateway_url:
+        api_key = os.environ.get("MINER_GATEWAY_API_KEY") or getpass(
+            "MarkhorGate API key: "
+        ).strip()
+    else:
+        ensure_ollama(args.model)
+
+    model_decide = ollama_decider(
+        args.model,
+        show_actions=True,
+        gateway_url=args.gateway_url,
+        api_key=api_key,
+    )
 
     runs_dir = Path(__file__).resolve().parent / "miner_runs"
     runs_dir.mkdir(exist_ok=True)
     run_dir = Path(mkdtemp(prefix="run-", dir=runs_dir))
-    model_decide = ollama_decider(args.model, show_actions=True)
 
     def decide(prompt, state):
         latest = state["latest"]
