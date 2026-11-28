@@ -29,6 +29,21 @@ IDENTIFIER_NAME_HINTS = {
     "id", "uuid", "guid", "identifier", "record_id",
 }
 
+NUMERIC_FREQUENCY_LIMIT = 20
+
+
+def numeric_value_frequencies(counts, non_null_count):
+    """Format value counts, most frequent first, breaking ties by value."""
+    ordered = sorted(counts, key=lambda item: (-int(item[1]), item[0]))
+
+    return [
+        {
+            "value": _safe_value(value),
+            "count": int(count),
+            "percentage_of_non_null": round(100 * int(count) / non_null_count, 4),
+        }
+        for value, count in ordered
+    ]
 
 def profile_dataset(
     df: pd.DataFrame,
@@ -91,7 +106,11 @@ def profile_dataset(
         if pd.api.types.is_numeric_dtype(series.dtype):
             numeric_columns.append(column)
             numeric = series.dropna()
-
+            if 0 < unique_count <= NUMERIC_FREQUENCY_LIMIT:
+                counts = numeric.value_counts(sort=False).items()
+                profile["value_frequencies"] = numeric_value_frequencies(
+                    counts, len(numeric)
+                )
             if not numeric.empty:
                 # Detects number of outliers
                 q1 = numeric.quantile(0.25)

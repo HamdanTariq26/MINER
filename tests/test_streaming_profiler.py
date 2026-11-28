@@ -43,6 +43,11 @@ def test_mixed_data_across_batches(tmp_path, batch_size):
 
         income = columns["Income"]
         assert income["missing_count"] == 1
+        assert income["value_frequencies"] == [
+            {"value": 100, "count": 2, "percentage_of_non_null": 50.0},
+            {"value": 200, "count": 1, "percentage_of_non_null": 25.0},
+            {"value": 300, "count": 1, "percentage_of_non_null": 25.0},
+        ]
         assert income["numeric_statistics"]["mean"] == 175
         assert income["numeric_statistics"]["median"] == 150
 

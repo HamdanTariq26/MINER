@@ -19,7 +19,12 @@ import numpy as np
 import pandas as pd
 
 from .loader import iter_dataset
-from .profiler import _safe_number, profile_dataset
+from .profiler import (
+    NUMERIC_FREQUENCY_LIMIT,
+    _safe_number,
+    numeric_value_frequencies,
+    profile_dataset,
+)
 
 
 def count_rows_and_missing(batches):
@@ -293,6 +298,14 @@ def _report(db, schema, fields, rows, memory, options, batch_size):
 
         if "numeric_statistics" in column:
             numeric.append((field, column["name"]))
+            if 0 < unique <= NUMERIC_FREQUENCY_LIMIT:
+                counts = db.execute(
+                    f"SELECT {field}, COUNT(*) FROM observations "
+                    f"WHERE {field} IS NOT NULL GROUP BY {field}"
+                )
+                column["value_frequencies"] = numeric_value_frequencies(
+                    counts, non_null
+                )
             stats, outliers = _numeric_stats(db, field, non_null)
             column["numeric_statistics"] = stats
             column["outlier_analysis"] = outliers
