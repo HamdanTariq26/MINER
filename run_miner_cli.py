@@ -1,0 +1,135 @@
+import argparse
+import json
+import subprocess
+import time
+from pathlib import Path
+from tempfile import mkdtemp
+from urllib.error import HTTPError, URLError
+from urllib.request import urlopen
+
+from src.data_mining.ollama_adapter import encode_temporal, ollama_decider
+from src.data_mining.reasoning_loop import run_miner
+
+
+DEFAULT_MODEL = "qwen3.8:27b-q4_K_M"
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def installed_models():
+    with urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as response:
+        return {model["name"] for model in json.load(response)["models"]}
+
+
+def ensure_ollama(model):
+    try:
+        models = installed_models()
+    except HTTPError:
+        raise
+    except (URLError, TimeoutError):
+        print("Starting Ollama…", flush=True)
+        subprocess.Popen(
+            ["ollama", "serve"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                models = installed_models()
+                break
+            except HTTPError:
+                raise
+            except (URLError, TimeoutError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Ollama did not start. Try `ollama serve`.")
+                time.sleep(0.5)
+
+    if model not in models:
+        available = ", ".join(sorted(models)) or "(none)"
+        raise RuntimeError(
+            f"Ollama does not have {model!r}. Installed models: {available}"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run MINER on a local dataset.")
+    parser.add_argument("dataset", nargs="?", help="Path to a CSV or XLSX file")
+    parser.add_argument("--goal", help="Plain-language request")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Installed Ollama model")
+    parser.add_argument("--target-unit", help="Optional unit for the target column")
+    parser.add_argument("--max-turns", type=int, default=8)
+    args = parser.parse_args()
+
+    dataset = args.dataset or input("Dataset path: ")
+    source = Path(dataset.strip().strip('"')).expanduser().resolve()
+    if not source.is_file() or source.suffix.lower() not in {".csv", ".xlsx"}:
+        parser.error("Give the path to an existing CSV or XLSX file.")
+
+    goal = (args.goal or input("What do you want MINER to do? ")).strip()
+    if not goal:
+        parser.error("Enter a goal.")
+    if args.max_turns < 1:
+        parser.error("--max-turns must be at least 1.")
+
+    ensure_ollama(args.model)
+
+    runs_dir = Path(__file__).resolve().parent / "miner_runs"
+    runs_dir.mkdir(exist_ok=True)
+    run_dir = Path(mkdtemp(prefix="run-", dir=runs_dir))
+    model_decide = ollama_decider(args.model, show_actions=True)
+
+    def decide(prompt, state):
+        latest = state["latest"]
+        if "failure" in latest:
+            failure = latest["failure"]
+            print(f"\nTool error ({failure['tool']}): {failure['error']}", flush=True)
+        if "decision_error" in latest:
+            print(f"\nPlan error: {latest['decision_error']}", flush=True)
+
+        print(
+            f"\nWaiting for {args.model} "
+            f"({state['remaining_tool_turns']} tool turns left)…",
+            flush=True,
+        )
+        return model_decide(
+            prompt + "\nFor default import settings, call load_dataset with "
+            '"arguments": {}. MINER already has the uploaded file.',
+            state,
+        )
+
+    print(f"Run directory: {run_dir}", flush=True)
+    payload = run_miner(
+        decide,
+        source=source,
+        storage_dir=run_dir / "artifacts",
+        goal=goal,
+        target_unit=args.target_unit,
+        max_tool_turns=args.max_turns,
+    )
+
+    result_path = run_dir / "result.json"
+    result_path.write_text(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+            default=encode_temporal,
+        ),
+        encoding="utf-8",
+    )
+
+    print(f"\nGoal status: {payload['goal_status']}")
+    print(payload["conclusion"])
+    print(f"Selected attempt: {payload['selected_attempt_id']}")
+    print(f"Full report and result: {result_path}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(f"MINER stopped: {exc}") from exc
