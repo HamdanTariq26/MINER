@@ -188,23 +188,30 @@ def tool_catalog():
     return deepcopy(catalog)
 
 
+def _lookup_ref(ref, outputs):
+    """Look up a 'step.field' reference in the current sequence outputs."""
+    parts = ref.split(".")
+    if len(parts) != 2:
+        raise ValueError(f"Expected step.field, received {ref!r}.")
+    step, field = parts
+    if step not in outputs or field not in outputs[step]:
+        raise ValueError(f"Unavailable output reference: {ref}")
+    return outputs[step][field]
+
+
 def resolve_refs(value, outputs):
     """Resolve references against successful steps from this sequence only."""
     if isinstance(value, list):
         return [resolve_refs(item, outputs) for item in value]
+    if isinstance(value, str) and value.startswith("$ref:"):
+        return _lookup_ref(value[len("$ref:"):], outputs)
     if not isinstance(value, dict):
         return value
     if "$ref" in value:
         ref = value["$ref"]
         if set(value) != {"$ref"} or not isinstance(ref, str):
             raise ValueError("Use a single string field for $ref.")
-        parts = ref.split(".")
-        if len(parts) != 2:
-            raise ValueError(f"Expected step.field, received {ref!r}.")
-        step, field = parts
-        if step not in outputs or field not in outputs[step]:
-            raise ValueError(f"Unavailable output reference: {ref}")
-        return outputs[step][field]
+        return _lookup_ref(ref, outputs)
     return {key: resolve_refs(item, outputs) for key, item in value.items()}
 
 
