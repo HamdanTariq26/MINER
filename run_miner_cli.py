@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Installed Ollama model")
     parser.add_argument("--target-unit", help="Optional unit for the target column")
     parser.add_argument("--max-turns", type=int, default=8)
-    parser.add_argument("--gateway-url", help="MarkhorGate base URL ending in /v1")
+    parser.add_argument("--gateway-url", help="MarkhorGate base URL, with or without /v1")
     args = parser.parse_args()
 
     dataset = args.dataset or input("Dataset path: ")

@@ -40,7 +40,10 @@ def ollama_decider(
 
     headers = {"Content-Type": "application/json"}
     if gateway_url:
-        endpoint = f"{gateway_url.rstrip('/')}/v1/chat/completions"
+        base_url = gateway_url.rstrip("/")
+        if not base_url.endswith("/v1"):
+            base_url += "/v1"
+        endpoint = f"{base_url}/chat/completions"
         headers["Authorization"] = f"Bearer {api_key}"
     else:
         endpoint = "http://127.0.0.1:11434/api/chat"
