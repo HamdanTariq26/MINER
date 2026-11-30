@@ -12,6 +12,7 @@ from src.algorithms.association import (
 from src.algorithms.classification import CLASSIFIERS, train_classifier
 from src.algorithms.clustering import CLUSTERERS, cluster_dataset
 from src.algorithms.regression import REGRESSORS, train_regressor
+from src.data_mining.aggregation import aggregate_dataset
 from src.data_mining.cleaning import clean_dataset
 from src.data_mining.evaluation import evaluate_result
 from src.data_mining.loader import load_dataset
@@ -54,6 +55,9 @@ RULES FOR TOOL CALLS
   arguments to load_dataset.
 - Group dependent calls when their inputs are known or can be referenced.
   End the sequence when you need to inspect a result before deciding.
+- Use aggregate_dataset when the goal needs measured group comparisons or
+  trends over time. Choose columns and metrics from the goal and profile.
+  Use the requested time interval if specified.
 - Use observed columns. Exclude the target from features. Fit preprocessing
   on training rows and reuse the validation split when comparing models.
   Compare goal-relevant metrics with the baseline where available.
@@ -74,6 +78,7 @@ RULES FOR COMPLETION
   add no useful evidence, or when remaining_tool_turns is zero.
 - Base the conclusion on tool results. Preserve distinctions between
   measured findings, undefined metrics, and unanswered questions.
+  Near-zero Pearson correlation alone does not establish independence.
 """.strip()
 
 TOOLS = {
@@ -81,6 +86,7 @@ TOOLS = {
     for fn in (
         load_dataset,
         profile_loaded_dataset,
+        aggregate_dataset,
         clean_dataset,
         split_dataset,
         fit_preprocessor,
@@ -110,6 +116,19 @@ TOOL_GUIDE = {
     "profile_loaded_dataset": (
         "Profile a registered dataset. engine is pandas or streaming. "
         "Use streaming for larger datasets. Returns dataset-wide statistics."
+    ),
+    "aggregate_dataset": (
+        'Compare groups or time periods. group_by is a list of column names '
+        '(empty for a dataset-wide summary). metrics is a list of objects '
+        'like {"name":"average","operation":"mean","column":"amount"}. '
+        'Operations: count, sum, mean, median, min, max, std (sample). '
+        'Count without column counts rows; with column it counts nonmissing values. '
+        'For time grouping use time_bucket={"column":"date","interval":"month"} '
+        'and include that column in group_by. Intervals: day, week (Monday start), '
+        'month, quarter, year. Dates are bucketed in UTC. Add time_bucket.format '
+        'for non-ISO strings, e.g. "%d/%m/%Y". Missing keys form their own group. '
+        'Use sort_by with a metric name and descending=true to rank groups. '
+        'The model sees up to 24 rows, with the full table saved in the result.'
     ),
     "clean_dataset": (
         "Apply a nonempty ordered steps list. Each step has operation and "
@@ -276,20 +295,31 @@ class MiningRun:
         signature(fn).bind(**call)
         output = fn(**call)
 
-        if tool == "profile_loaded_dataset":
+        if tool in {"profile_loaded_dataset", "aggregate_dataset"}:
             attempt_id = f"attempt-{len(self.history) + 1}"
-            summary = output["dataset"]
-            evaluation = {
-                "task": "profiling",
-                "rows": summary["rows"],
-                "column_count": summary["columns"],
-                "duplicate_rows": summary["duplicate_rows"],
-            }
+            if tool == "aggregate_dataset":
+                evaluation = {
+                    "task": "aggregation",
+                    "source_rows": output["source_rows"],
+                    "group_count": output["group_count"],
+                }
+                inputs = {
+                    key: output[key] for key in ("group_by", "time_bucket", "metrics")
+                }
+            else:
+                summary = output["dataset"]
+                evaluation = {
+                    "task": "profiling",
+                    "rows": summary["rows"],
+                    "column_count": summary["columns"],
+                    "duplicate_rows": summary["duplicate_rows"],
+                }
+                inputs = {"columns": self.datasets[dataset_id]["columns"]}
             report = build_report(
                 evaluation,
                 goal=self.goal,
                 dataset=self.source.name,
-                inputs={"columns": self.datasets[dataset_id]["columns"]},
+                inputs=inputs,
                 previous_attempts=self.history,
             )
             self.history.append({
@@ -299,7 +329,30 @@ class MiningRun:
                 "outcome": evaluation,
             })
             self.results[attempt_id] = {"report": report, "final_result": output}
-            return {"attempt_id": attempt_id, **output}
+            if tool == "aggregate_dataset":
+                return {
+                    **output,
+                    "attempt_id": attempt_id,
+                    "rows": output["rows"][:24],
+                    "rows_truncated": output["group_count"] > 24,
+                }
+
+            model_profile = output.copy()
+            correlations = model_profile.get("correlations")
+            if correlations:
+                columns = correlations["columns"]
+                matrix = correlations["matrix"]
+                model_profile["correlations"] = {
+                    "method": correlations["method"],
+                    "truncated": correlations["truncated"],
+                    "pairs": [
+                        {"left": left, "right": right, "r": matrix[i][j]}
+                        for i, left in enumerate(columns)
+                        for j, right in enumerate(columns[i + 1:], start=i + 1)
+                    ],
+                }
+
+            return {"attempt_id": attempt_id, **model_profile}
 
         if tool in TASKS:
             raw = output[1] if isinstance(output, tuple) else output
@@ -442,14 +495,31 @@ class MiningRun:
         }
 
 
-def run_miner(decide, *, source, storage_dir, goal, target_unit=None,
-              max_tool_turns=12):
+def run_miner(
+    decide, *, source, storage_dir, goal, target_unit=None,
+    max_tool_turns=12, profile_first=False,
+):
     """decide(prompt, state) returns a parsed JSON action dictionary."""
     if type(max_tool_turns) is not int or max_tool_turns < 0:
         raise ValueError("max_tool_turns must be a nonnegative integer.")
 
     run = MiningRun(source, storage_dir, goal, target_unit)
     latest = {}
+    if profile_first:
+        latest = run.run_steps([
+            {"id": "load", "tool": "load_dataset", "arguments": {}},
+            {
+                "id": "profile",
+                "tool": "profile_loaded_dataset",
+                "arguments": {
+                    "dataset_id": {"$ref": "load.dataset_id"},
+                    "engine": "streaming", # Use streaming for larger datasets. Returns dataset-wide statistics.
+                },
+            },
+        ])
+        if "failure" in latest:
+            failure = latest["failure"]
+            raise ValueError(f"Initial {failure['tool']} failed: {failure['error']}")
     for remaining in range(max_tool_turns, -1, -1):
         state = deepcopy(run.state(latest, remaining))
         decision = decide(SYSTEM_PROMPT, state)

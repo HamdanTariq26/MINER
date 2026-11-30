@@ -7,6 +7,7 @@ _ROW_SCOPE = {
     "clustering": ("clustered dataset including noise", "rows"),
     "association": ("transactions", "transactions"),
     "profiling": ("profiled dataset", "rows"),
+    "aggregation": ("aggregated dataset", "source_rows"),
 }
 
 

@@ -1,0 +1,181 @@
+import json
+
+import pytest
+
+from src.data_mining.aggregation import aggregate_dataset
+from src.data_mining.loader import load_dataset
+from src.data_mining.reasoning_loop import run_miner
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    source = tmp_path / "sample.csv"
+    source.write_text(
+        "date,group,value\n"
+        "01/02/2025,A,5\n"
+        "01/01/2025,A,2\n"
+        "15/01/2025,A,4\n"
+        "18/01/2025,A,6\n"
+        "20/01/2025,B,\n"
+        ",B,10\n"
+        "19/01/2025,,8\n",
+        encoding="utf-8",
+    )
+    return source, load_dataset(source, tmp_path)["dataset_id"]
+
+
+def test_date_and_category_aggregation(dataset, tmp_path):
+    _, dataset_id = dataset
+    numeric_operations = ("sum", "mean", "median", "min", "max", "std")
+    result = aggregate_dataset(
+        tmp_path,
+        dataset_id,
+        group_by=["date", "group"],
+        time_bucket={"column": "date", "interval": "month", "format": "%d/%m/%Y"},
+        metrics=[
+            {"name": "rows", "operation": "count"},
+            {"name": "observations", "operation": "count", "column": "value"},
+            *[
+                {"name": operation, "operation": operation, "column": "value"}
+                for operation in numeric_operations
+            ],
+        ],
+    )
+
+    assert result["source_rows"] == 7
+    assert result["group_count"] == 5
+    january_a, january_b, january_missing, february, missing = result["rows"]
+    assert january_a == {
+        "date": "2025-01-01", "group": "A", "rows": 3, "observations": 3,
+        "sum": 12, "mean": 4, "median": 4, "min": 2, "max": 6, "std": 2,
+    }
+    assert january_b["rows"] == 1 and january_b["observations"] == 0
+    assert all(january_b[operation] is None for operation in numeric_operations)
+    assert january_missing["group"] is None
+    assert february["date"] == "2025-02-01" and february["std"] is None
+    assert missing["date"] is None
+    json.dumps(result, allow_nan=False)
+
+
+def test_global_and_ranked_aggregation(dataset, tmp_path):
+    _, dataset_id = dataset
+    metric = {"name": "total", "operation": "sum", "column": "value"}
+    result = aggregate_dataset(tmp_path, dataset_id, group_by=[], metrics=[metric])
+    assert result["rows"] == [{"total": 35}]
+
+    result = aggregate_dataset(
+        tmp_path, dataset_id, group_by=["group"], metrics=[metric],
+        sort_by="total", descending=True,
+    )
+    assert result["rows"] == [
+        {"group": "A", "total": 17}, {"group": "B", "total": 10},
+        {"group": None, "total": 8},
+    ]
+
+
+@pytest.mark.parametrize(
+    "interval, expected",
+    [
+        ("day", "2025-04-07"),
+        ("week", "2025-04-07"),
+        ("month", "2025-04-01"),
+        ("quarter", "2025-04-01"),
+        ("year", "2025-01-01"),
+    ],
+)
+def test_time_buckets_use_utc(tmp_path, interval, expected):
+    source = tmp_path / "times.csv"
+    source.write_text("time,label\n2025-04-06T23:30:00-04:00,example\n", encoding="utf-8")
+    dataset_id = load_dataset(source, tmp_path)["dataset_id"]
+    result = aggregate_dataset(
+        tmp_path, dataset_id, group_by=["time"],
+        metrics=[{"name": "rows", "operation": "count"}],
+        time_bucket={"column": "time", "interval": interval},
+    )
+    assert result["rows"] == [{"time": expected, "rows": 1}]
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        ({"group_by": ["missing"]}, "Unknown aggregation columns"),
+        ({"group_by": ["group", "group"]}, "unique"),
+        ({"group_by": ["date"], "time_bucket": {"column": "date", "interval": "month"}},
+         "invalid dates"),
+        ({"metrics": [{"name": "bad", "operation": "mean", "column": "group"}]},
+         "nonnumeric"),
+        ({"metrics": [{"name": "group", "operation": "count"}]}, "unique"),
+    ],
+)
+def test_invalid_aggregation(dataset, tmp_path, arguments, message):
+    _, dataset_id = dataset
+    defaults = {"group_by": ["group"], "metrics": [{"name": "rows", "operation": "count"}]}
+    with pytest.raises(ValueError, match=message):
+        aggregate_dataset(tmp_path, dataset_id, **(defaults | arguments))
+
+
+def test_empty_dataset_has_a_global_count(tmp_path):
+    source = tmp_path / "empty.csv"
+    source.write_text("date,value\n", encoding="utf-8")
+    dataset_id = load_dataset(source, tmp_path)["dataset_id"]
+    result = aggregate_dataset(
+        tmp_path, dataset_id, group_by=[],
+        metrics=[{"name": "rows", "operation": "count"}],
+    )
+    assert result["rows"] == [{"rows": 0}]
+
+
+def test_integer_sum_does_not_wrap(tmp_path):
+    source = tmp_path / "large.csv"
+    source.write_text(
+        "group,value\na,9000000000000000000\na,9000000000000000000\nb,\n",
+        encoding="utf-8",
+    )
+    dataset_id = load_dataset(source, tmp_path)["dataset_id"]
+    result = aggregate_dataset(
+        tmp_path, dataset_id, group_by=["group"],
+        metrics=[{"name": "total", "operation": "sum", "column": "value"}],
+    )
+    assert result["rows"] == [
+        {"group": "a", "total": 18_000_000_000_000_000_000},
+        {"group": "b", "total": None},
+    ]
+
+
+def test_reasoning_selects_full_aggregation_after_bounded_preview(tmp_path):
+    source = tmp_path / "sample.csv"
+    source.write_text(
+        "group,value\n" + "".join(f"g{index},{index}\n" for index in range(30)),
+        encoding="utf-8",
+    )
+
+    def decide(prompt, state):
+        assert "aggregate_dataset" in state["tools"]
+        outputs = state["latest"]["outputs"]
+        if "profile" in outputs:
+            dataset_id = outputs["load"]["dataset_id"]
+            return {"action": "run_tools", "steps": [{
+                "id": "compare", "tool": "aggregate_dataset", "arguments": {
+                    "dataset_id": dataset_id,
+                    "group_by": ["group"],
+                    "metrics": [{"name": "total", "operation": "sum", "column": "value"}],
+                    "sort_by": "total",
+                    "descending": True,
+                },
+            }]}
+
+        comparison = outputs["compare"]
+        assert comparison["rows_truncated"] and len(comparison["rows"]) == 24
+        assert comparison["rows"][0] == {"group": "g29", "total": 29}
+        return {"action": "completed", "selected_attempt_id": comparison["attempt_id"],
+                "goal_status": "met", "conclusion": "Group g29 has the largest total."}
+
+    result = run_miner(
+        decide, source=source, storage_dir=tmp_path / "artifacts",
+        goal="Rank groups by total value", profile_first=True, max_tool_turns=1,
+    )
+    assert result["selected_attempt_id"] == "attempt-2"
+    assert result["report"]["evaluation"]["task"] == "aggregation"
+    assert result["report"]["context"]["count"] == 30
+    assert result["final_result"]["group_count"] == len(result["final_result"]["rows"]) == 30
+    json.dumps(result, allow_nan=False)
