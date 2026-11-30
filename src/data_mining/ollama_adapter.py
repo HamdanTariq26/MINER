@@ -1,7 +1,7 @@
 import json
-from urllib.request import Request, urlopen
-
 from datetime import date, datetime, time, timedelta
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 import pandas as pd
 
@@ -38,15 +38,72 @@ def ollama_decider(
     if gateway_url and not api_key:
         raise ValueError("A MarkhorGate API key is required.")
 
-    headers = {"Content-Type": "application/json"}
     if gateway_url:
         base_url = gateway_url.rstrip("/")
         if not base_url.endswith("/v1"):
             base_url += "/v1"
-        endpoint = f"{base_url}/chat/completions"
-        headers["Authorization"] = f"Bearer {api_key}"
-    else:
-        endpoint = "http://127.0.0.1:11434/api/chat"
+        return _chat_decider(
+            model,
+            _chat_completions_url(base_url),
+            {
+                "think": False,
+                "response_format": {"type": "json_object"},
+                "temperature": 0,
+                "num_ctx": num_ctx,
+                "max_tokens": 1536,
+            },
+            compatible=True,
+            api_key=api_key,
+            show_actions=show_actions,
+        )
+
+    return _chat_decider(
+        model,
+        "http://127.0.0.1:11434/api/chat",
+        {
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": 1536},
+        },
+        compatible=False,
+        api_key=None,
+        show_actions=show_actions,
+    )
+
+
+def openai_compatible_decider(model, *, base_url, api_key=None, json_mode=False,
+                             show_actions=False):
+    """Build a MINER decision callback for a Chat Completions endpoint."""
+    options = {"response_format": {"type": "json_object"}} if json_mode else {}
+    return _chat_decider(
+        model,
+        _chat_completions_url(base_url),
+        options,
+        compatible=True,
+        api_key=api_key,
+        show_actions=show_actions,
+    )
+
+
+def _chat_completions_url(base_url):
+    url = base_url.strip().rstrip("/")
+    parts = urlsplit(url)
+    if (
+        parts.scheme not in {"https", "http"} or not parts.hostname
+        or parts.username is not None or parts.password is not None
+        or parts.query or parts.fragment
+    ):
+        raise ValueError("Use an HTTP(S) API URL without credentials, a query, or a fragment.")
+    if parts.path.endswith("/chat/completions"):
+        return url
+    if not parts.path:
+        url += "/v1"
+    return f"{url}/chat/completions"
+
+
+def _chat_decider(model, endpoint, options, *, compatible, api_key, show_actions):
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("Supply a model name.")
 
     def decide(prompt, state):
         payload = {
@@ -64,36 +121,24 @@ def ollama_decider(
                 },
             ],
             "stream": False,
-            "think": False,
+            **options,
         }
-
-        if gateway_url:
-            payload.update(
-                response_format={"type": "json_object"},
-                temperature=0,
-                num_ctx=num_ctx,
-                max_tokens=1536,
-            )
-        else:
-            payload.update(
-                format="json",
-                options={
-                    "temperature": 0,
-                    "num_ctx": num_ctx,
-                    "num_predict": 1536,
-                },
-            )
 
         request = Request(
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
+            headers={"Content-Type": "application/json"},
         )
+        if api_key:
+            request.add_unredirected_header("Authorization", f"Bearer {api_key}")
         with urlopen(request, timeout=300) as response:
             reply = json.load(response)
 
-        message = reply["choices"][0]["message"] if gateway_url else reply["message"]
-        content = message["content"]
+        try:
+            message = reply["choices"][0]["message"] if compatible else reply["message"]
+            content = message["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("Model API response did not contain a chat message.") from exc
         if show_actions:
             print(content, flush=True)
 
