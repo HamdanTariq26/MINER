@@ -21,7 +21,7 @@ $goal = Get-Content -Raw -Encoding utf8 .\example\03-retail-basket-rules.txt
 .\.venv\Scripts\python.exe .\run_miner_cli.py .\data\online_retail_ii_1m.csv --goal $goal
 ```
 
-Use `--model` to select another installed Ollama model. Each CSV includes a header and exactly 1,000,000 data records. The saved JSON includes `attempt_history` and the selected `report` and `final_result`.
+Use `--model` to select another installed Ollama model. Each of the three CSVs above includes a header and exactly 1,000,000 data records. The saved JSON includes `attempt_history` and the selected `report` and `final_result`.
 
 ## Run with an OpenAI-compatible provider
 
@@ -51,3 +51,9 @@ These figures come from running the Python mining tools with the prompt settings
 - **Poker Hand official test.** In a separate run of Toaseen's classification module, both models used a 90/10 split of the UCI training file for fitting and internal validation. On the separate million-row official test file, balanced accuracy was 10.00% for the majority baseline, 15.13% for the decision tree, and 19.75% for the random forest. The official test file includes 110 rows that match an ordered hand in the source training file and 9,491 matches when card order is ignored. [Test output image](01-poker-classification.png)
 - **NYC Yellow Taxi.** Validation MAE fell from $7.94 for the mean-fare baseline to $2.13 for linear regression and $1.71 for the forest. All 24 pickup-hour groups were present in the separate fare summary.
 - **Online Retail II.** FP-Growth and Apriori returned the same 323 frequent itemsets and 105 rules. The green Regency teacup to pink Regency teacup rule had 2.15% support, 63.29% confidence, and 24.61 lift across 38,334 baskets.
+
+### Statlog Shuttle official test
+
+The UCI Statlog (Shuttle) dataset contains nine numeric features and a `class` target. The [training CSV](../data/statlog_shuttle_train.csv) contains 43,500 rows, and the [test CSV](../data/statlog_shuttle_test.csv) contains 14,500. Only the file format and header were changed. [UCI source and licence (CC BY 4.0)](https://archive.ics.uci.edu/dataset/148/statlog+shuttle)
+
+For this example, Toaseen's classification module used a stratified 90/10 split of the official training file with seed 42. The decision tree reached 98.88% balanced accuracy on the official test file, compared with 14.29% for the majority baseline. The random forest reached 98.53% balanced accuracy and made two errors, compared with three for the tree. [Test output image](04-statlog-shuttle-classification.png)
