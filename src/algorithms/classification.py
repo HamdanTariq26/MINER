@@ -1,3 +1,4 @@
+# Imports
 from ._supervised import load_partition, resolve_parameters
 
 from sklearn.ensemble import RandomForestClassifier
@@ -12,7 +13,7 @@ from sklearn.utils.multiclass import unique_labels
 from sklearn.linear_model import LogisticRegression
 from sklearn.svm import LinearSVC
 
-
+# Available Classifiers
 CLASSIFIERS = {
     "decision_tree": {
         "estimator": DecisionTreeClassifier,
@@ -63,6 +64,7 @@ CLASSIFIERS = {
     },
 }
 
+# Makes classification report
 def _classification_report(actual, predicted):
     labels = unique_labels(actual, predicted)
     # Temporary keys keep sklearn's aggregate names separate from real labels.
@@ -74,7 +76,7 @@ def _classification_report(actual, predicted):
     per_class = {str(label): report.pop(key) for label, key in zip(labels, keys)}
     return {"per_class": per_class, "summary": report}
 
-
+# Training module
 def train_classifier(
     storage_dir,
     dataset_id,
