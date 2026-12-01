@@ -7,6 +7,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from ._supervised import load_partition, resolve_parameters
 
 
+# Regression models with their default parameters
 REGRESSORS = {
     "linear_regression": {
         "estimator": LinearRegression,
@@ -31,6 +32,7 @@ REGRESSORS = {
 }
 
 
+# Convert target values to numbers and check for invalid values
 def _numeric_target(target, partition):
     values = pd.to_numeric(target, errors="coerce").to_numpy(dtype=float)
     if not np.isfinite(values).all():
@@ -38,6 +40,7 @@ def _numeric_target(target, partition):
     return values
 
 
+# Calculate MAE, RMSE and R2 score
 def _metrics(actual, predicted):
     return {
         "mae": float(mean_absolute_error(actual, predicted)),
@@ -46,6 +49,7 @@ def _metrics(actual, predicted):
     }
 
 
+# Train and evaluate the selected regression model
 def train_regressor(
     storage_dir,
     dataset_id,
@@ -56,28 +60,38 @@ def train_regressor(
     hyperparameters=None,
     seed=42,
 ):
+    # Check if the selected model is supported
     if model not in REGRESSORS:
         raise ValueError(f"Choose a regressor from {sorted(REGRESSORS)}")
 
+    # Get model parameters
     definition = REGRESSORS[model]
     supplied = {} if hyperparameters is None else hyperparameters
     parameters = resolve_parameters(definition["parameters"], supplied)
 
+    # Initialize model and set seed for random forest
     estimator_options = parameters.copy()
     if model == "random_forest":
         estimator_options["random_state"] = seed
     estimator = definition["estimator"](**estimator_options)
 
+    # Load training and validation data
     source = (storage_dir, dataset_id, split_id, preprocessor_id)
     x_train, y_train = load_partition(*source, "train")
     x_validation, y_validation = load_partition(*source, "validation")
+
+    # Validate target values
     y_train = _numeric_target(y_train, "train")
     y_validation = _numeric_target(y_validation, "validation")
 
+    # Train the model and predict validation values
     estimator.fit(x_train, y_train)
     predictions = estimator.predict(x_validation)
+
+    # Use the training mean as the baseline prediction
     baseline_predictions = np.full(len(y_validation), y_train.mean())
 
+    # Return trained model and evaluation results
     return estimator, {
         "model": model,
         "hyperparameters": parameters,
