@@ -16,6 +16,36 @@
 
 from collections.abc import Mapping
 
+import numpy as np
+
+from src.algorithms._supervised import load_partition
+from src.algorithms.classification import _classification_report, classification_scores
+from src.algorithms.regression import _metrics, _numeric_target
+
+
+def evaluate_test(task, estimator, baseline_prediction, source):
+    """Score the locked estimator and its training baseline on held-out rows."""
+    features, actual = load_partition(*source, "test")
+    predicted = estimator.predict(features)
+    baseline = np.full(len(actual), baseline_prediction)
+    if task == "regression":
+        actual = _numeric_target(actual, "test")
+        return {
+            "rows": len(actual),
+            "metrics": _metrics(actual, predicted),
+            "baseline": _metrics(actual, baseline),
+        }
+    if task == "classification":
+        return {
+            "rows": len(actual),
+            "metrics": {
+                **classification_scores(actual, predicted),
+                "classification_report": _classification_report(actual, predicted),
+            },
+            "baseline": classification_scores(actual, baseline),
+        }
+    raise ValueError(f"Held-out test scoring is unavailable for {task!r}.")
+
 
 def _classification(result):
     metrics = result["metrics"]
@@ -108,11 +138,18 @@ def evaluate_result(task, result):
         raise ValueError("Pass the mining result dictionary.")
 
     try:
-        return {
+        evaluation = {
             "task": task,
             "model": result["model"],
             "hyperparameters": dict(result["hyperparameters"]),
             **_TASKS[task](result),
         }
+        if "training_metrics" in result:
+            evaluation.update(
+                training_rows=result["training_rows"],
+                training_metrics=result["training_metrics"],
+                training_baseline=result["training_baseline"],
+            )
+        return evaluation
     except KeyError as exc:
         raise ValueError(f"{task} result is missing field {exc.args[0]!r}") from exc

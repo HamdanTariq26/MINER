@@ -90,6 +90,13 @@ def _classification_report(actual, predicted):
     per_class = {str(label): report.pop(key) for label, key in zip(labels, keys)}
     return {"per_class": per_class, "summary": report}
 
+def classification_scores(actual, predicted):
+    return {
+        "accuracy": float(accuracy_score(actual, predicted)),
+        "balanced_accuracy": float(balanced_accuracy_score(actual, predicted)),
+    }
+
+
 # Training module
 def train_classifier(
     storage_dir,
@@ -129,18 +136,13 @@ def train_classifier(
         "seed": seed,
         "training_rows": len(y_train),
         "validation_rows": len(y_validation),
+        "training_metrics": classification_scores(y_train, estimator.predict(x_train)),
+        "training_baseline": classification_scores(y_train, [majority_class] * len(y_train)),
+        "baseline_prediction": majority_class.item() if hasattr(majority_class, "item") else majority_class,
         "metrics": {
-            "accuracy": float(accuracy_score(y_validation, predictions)),
-            "balanced_accuracy": float(
-                balanced_accuracy_score(y_validation, predictions)
-            ),
+            **classification_scores(y_validation, predictions),
             "classification_report": _classification_report(y_validation, predictions),
         },
-        "baseline": {
-            "accuracy": float(accuracy_score(y_validation, baseline_predictions)),
-            "balanced_accuracy": float(
-                balanced_accuracy_score(y_validation, baseline_predictions)
-            ),
-        },
+        "baseline": classification_scores(y_validation, baseline_predictions),
     }
     return estimator, result

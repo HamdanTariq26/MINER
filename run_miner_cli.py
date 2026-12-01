@@ -31,7 +31,7 @@ from src.data_mining.ollama_adapter import (
 from src.data_mining.reasoning_loop import run_miner
 
 
-DEFAULT_MODEL = "qwen3.8:27b-q4_K_M"
+DEFAULT_MODEL = "qwen3.8:27b"
 OLLAMA_URL = "http://127.0.0.1:11434"
 
 
@@ -178,10 +178,7 @@ def main():
         encoding="utf-8",
     )
 
-    print(f"\nGoal status: {payload['goal_status']}")
-    print(payload["conclusion"])
-    print(f"Selected attempt: {payload['selected_attempt_id']}")
-    print(f"Full report and result: {result_path}")
+    print(f"Structured result: {result_path}")
 
 
 if __name__ == "__main__":
