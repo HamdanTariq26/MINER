@@ -103,7 +103,8 @@ def train_regressor(
     predictions = estimator.predict(x_validation)
 
     # Use the training mean as the baseline prediction
-    baseline_predictions = np.full(len(y_validation), y_train.mean())
+    baseline_prediction = float(y_train.mean())
+    baseline_predictions = np.full(len(y_validation), baseline_prediction)
 
     # Return trained model and evaluation results
     return estimator, {
@@ -112,6 +113,9 @@ def train_regressor(
         "seed": seed,
         "training_rows": len(y_train),
         "validation_rows": len(y_validation),
+        "training_metrics": _metrics(y_train, estimator.predict(x_train)),
+        "training_baseline": _metrics(y_train, np.full(len(y_train), baseline_prediction)),
+        "baseline_prediction": baseline_prediction,
         "metrics": _metrics(y_validation, predictions),
         "baseline": _metrics(y_validation, baseline_predictions),
     }

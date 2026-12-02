@@ -62,13 +62,13 @@ def test_ollama_modes_keep_their_existing_options(monkeypatch, gateway_url):
             assert request.full_url == "http://127.0.0.1:8000/v1/chat/completions"
             assert request.get_header("Authorization") == "Bearer sample-key"
             assert payload["response_format"] == {"type": "json_object"}
-            assert payload["num_ctx"] == 8192 and payload["max_tokens"] == 1536
+            assert payload["num_ctx"] == 32_768 and payload["max_tokens"] == 1536
             reply = {"choices": [{"message": message}]}
         else:
             assert request.full_url == "http://127.0.0.1:11434/api/chat"
             assert request.get_header("Authorization") is None
             assert payload["format"] == "json"
-            assert payload["options"]["num_ctx"] == 8192
+            assert payload["options"]["num_ctx"] == 32_768
             reply = {"message": message}
         return io.BytesIO(json.dumps(reply).encode())
 

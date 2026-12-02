@@ -40,7 +40,7 @@ Use the provider's Chat Completions base URL and exact model ID. The CLI reads `
 
 Add `--api-json-mode` when the selected provider and model support JSON mode. For direct local Ollama, omit both URL flags and use an installed Ollama model.
 
-MINER loads and profiles the dataset and runs mining tools locally. The selected model endpoint receives the goal and run state, which can include profile values and aggregate results. The CLI prints the conclusion and saves the selected report, full result, and attempt history in `miner_runs/<run-id>/result.json`.
+MINER loads and profiles the dataset and runs mining tools locally. The selected model endpoint receives the goal and run state, which can include profile values and aggregate results. The CLI prints the path to `miner_runs/<run-id>/result.json`. Read the ordered `operations` array for each successful tool call, its resolved arguments and full output, and any associated attempt ID and evaluation. This includes the initial profile, unselected models, and complete aggregate tables. Use `selected_attempt_id` to locate the primary result and `attempt_history` to inspect tool failures. For supervised runs, candidate evaluations include train and validation metrics. When the selected candidate has a held-out test partition, `test_evaluation` contains its test metrics, training-derived baseline, and scored row count.
 
 ## CLI arguments
 
@@ -57,3 +57,24 @@ MINER loads and profiles the dataset and runs mining tools locally. The selected
 | `-h`, `--help` | Show CLI usage. | |
 
 See [MINER examples](example/README.md) for dataset-specific prompts, sample commands, and reference results.
+
+### Dashboard preview
+
+Run the dashboard stage after MINER writes its structured result. The presentation
+brief comes from the coordinating model in production. The CLI accepts it
+directly for local testing.
+
+```powershell
+.\.venv\Scripts\python.exe .\run_dashboard_cli.py ".\miner_runs\RUN_ID\result.json" --brief "Show the most useful comparisons and distributions."
+```
+
+Open the generated `dashboard.html` in a browser. By default Qwen writes the
+HTML, CSS, and JavaScript for the dashboard. The wrapper supplies successful
+MINER results inside a sandboxed iframe with an opaque origin. The preview uses
+inline code and browser APIs, and its content policy blocks external resources
+and network requests.
+
+For chat integration, use `generate_dashboard_code(decide, brief=..., result=...)`
+and `render_code_preview` from `src.dashboard.codegen`. Keep generated markup inside
+the sandboxed preview. Use `--mode spec` for the fixed chart renderer and
+`plan_dashboard` for its validated data-driven view format.

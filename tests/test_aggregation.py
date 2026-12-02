@@ -182,7 +182,7 @@ def test_reasoning_selects_full_aggregation_after_bounded_preview(tmp_path):
         assert comparison["rows_truncated"] and len(comparison["rows"]) == 24
         assert comparison["rows"][0] == {"group": "g29", "total": 29}
         return {"action": "completed", "selected_attempt_id": comparison["attempt_id"],
-                "goal_status": "met", "conclusion": "Group g29 has the largest total."}
+                "goal_status": "met"}
 
     result = run_miner(
         decide, source=source, storage_dir=tmp_path / "artifacts",
@@ -192,4 +192,12 @@ def test_reasoning_selects_full_aggregation_after_bounded_preview(tmp_path):
     assert result["report"]["evaluation"]["task"] == "aggregation"
     assert result["report"]["context"]["count"] == 30
     assert result["final_result"]["group_count"] == len(result["final_result"]["rows"]) == 30
+    load, profile, aggregate = result["operations"]
+    assert load["output"]["row_count"] == 30
+    assert profile["output"]["dataset"]["rows"] == 30
+    assert profile["attempt_id"] == "attempt-1"
+    assert aggregate["attempt_id"] == result["selected_attempt_id"]
+    assert aggregate["arguments"]["dataset_id"] == load["output"]["dataset_id"]
+    assert aggregate["output"] == result["final_result"]
+    assert "conclusion" not in result
     json.dumps(result, allow_nan=False)

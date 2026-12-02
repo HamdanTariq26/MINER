@@ -47,7 +47,8 @@ def _parse_json_content(content):
 
 
 def ollama_decider(
-    model, *, num_ctx=8192, show_actions=False, gateway_url=None, api_key=None
+    model, *, num_ctx=32_768, max_output_tokens=1536, show_actions=False,
+    gateway_url=None, api_key=None, timeout=300, json_schema=None,
 ):
     if gateway_url and not api_key:
         raise ValueError("A MarkhorGate API key is required.")
@@ -61,14 +62,20 @@ def ollama_decider(
             _chat_completions_url(base_url),
             {
                 "think": False,
-                "response_format": {"type": "json_object"},
+                "response_format": (
+                    {"type": "json_object"} if json_schema is None else {
+                        "type": "json_schema",
+                        "json_schema": {"name": "response", "schema": json_schema},
+                    }
+                ),
                 "temperature": 0,
                 "num_ctx": num_ctx,
-                "max_tokens": 1536,
+                "max_tokens": max_output_tokens,
             },
             compatible=True,
             api_key=api_key,
             show_actions=show_actions,
+            timeout=timeout,
         )
 
     return _chat_decider(
@@ -76,12 +83,13 @@ def ollama_decider(
         "http://127.0.0.1:11434/api/chat",
         {
             "think": False,
-            "format": "json",
-            "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": 1536},
+            "format": json_schema if json_schema is not None else "json",
+            "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": max_output_tokens},
         },
         compatible=False,
         api_key=None,
         show_actions=show_actions,
+        timeout=timeout,
     )
 
 
@@ -115,7 +123,7 @@ def _chat_completions_url(base_url):
     return f"{url}/chat/completions"
 
 
-def _chat_decider(model, endpoint, options, *, compatible, api_key, show_actions):
+def _chat_decider(model, endpoint, options, *, compatible, api_key, show_actions, timeout=300):
     if not isinstance(model, str) or not model.strip():
         raise ValueError("Supply a model name.")
 
@@ -145,7 +153,7 @@ def _chat_decider(model, endpoint, options, *, compatible, api_key, show_actions
         )
         if api_key:
             request.add_unredirected_header("Authorization", f"Bearer {api_key}")
-        with urlopen(request, timeout=300) as response:
+        with urlopen(request, timeout=timeout) as response:
             reply = json.load(response)
 
         try:
@@ -156,6 +164,13 @@ def _chat_decider(model, endpoint, options, *, compatible, api_key, show_actions
         if show_actions:
             print(content, flush=True)
 
-        return _parse_json_content(content)
+        parsed = _parse_json_content(content)
+        if isinstance(options.get("format"), dict) and reply.get("done_reason") == "length":
+            limit = options["options"]["num_predict"]
+            raise ValueError(
+                f"Ollama truncated the dashboard at the {limit}-token generation limit. "
+                "Try a narrower brief or increase --max-output-tokens."
+            )
+        return parsed
 
     return decide

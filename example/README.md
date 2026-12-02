@@ -5,7 +5,7 @@ Run these examples from the MINER repository root. For each example, MINER profi
 | Dataset | User prompt | What to expect |
 | --- | --- | --- |
 | [Poker Hand](../data/poker_hand_1m.csv) | [Classify poker hands](01-poker-classification.txt) | Decision tree and random forest on the same stratified split. Compare the majority-class baseline, accuracy, balanced accuracy, and rare-class recall. |
-| [NYC Yellow Taxi](../data/nyc_yellow_taxi_1m.csv) | [Estimate taxi fares](02-taxi-fare-regression.txt) | Linear regression and random forest on the same validation rows. Compare both to the training-mean baseline and show the separate hourly fare summary. |
+| [NYC Yellow Taxi](../data/nyc_yellow_taxi_1m.csv) | [Estimate taxi fares](02-taxi-fare-regression.txt) | Compare linear regression and random forest on shared validation rows, evaluate the winner on held-out test rows, and return hourly trip counts and average fares. |
 | [Online Retail II](../data/online_retail_ii_1m.csv) | [Find basket rules](03-retail-basket-rules.txt) | FP-Growth and Apriori on the same invoices. Compare the resulting rules and explain support, confidence, and lift. |
 
 ## Run with local Ollama

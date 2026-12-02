@@ -17,6 +17,8 @@ import pytest
 
 from src.algorithms import _supervised
 from src.algorithms.regression import train_regressor
+from src.data_mining import evaluation
+from src.data_mining.reasoning_loop import run_miner
 
 
 @pytest.fixture
@@ -88,3 +90,80 @@ def test_rejects_invalid_parameters(tmp_path, model, parameters, message):
             tmp_path, "dataset", "split", "plan",
             model=model, hyperparameters=parameters,
         )
+
+@pytest.mark.parametrize(
+    "tool, models, metric",
+    [
+        ("train_regressor", ("ridge", "linear_regression"), "mae"),
+        ("train_classifier", ("random_forest", "decision_tree"), "accuracy"),
+    ],
+)
+@pytest.mark.parametrize("test_fraction", [0, 0.2])
+def test_run_scores_only_selected_candidate_on_test(
+    tmp_path, monkeypatch, tool, models, metric, test_fraction,
+):
+    source = tmp_path / "sample.csv"
+    source.write_text(
+        "x,y\n" + "".join(
+            f"{x},{x % 2 if tool == 'train_classifier' else 2 * x + 1}\n"
+            for x in range(30)
+        ),
+        encoding="utf-8",
+    )
+    test_reads = []
+    load_partition = evaluation.load_partition
+
+    def track_test(*args):
+        test_reads.append(args[-1])
+        return load_partition(*args)
+
+    monkeypatch.setattr(evaluation, "load_partition", track_test)
+
+    def decide(prompt, state):
+        outputs = state["latest"]["outputs"]
+        assert test_reads == []
+        if "second" in outputs:
+            for label in ("first", "second"):
+                assert metric in outputs[label]["evaluation"]["training_metrics"]
+                assert metric in outputs[label]["evaluation"]["metrics"]
+            return {
+                "action": "completed",
+                "selected_attempt_id": outputs["second"]["attempt_id"],
+                "goal_status": "met",
+            }
+        dataset_id = outputs["load"]["dataset_id"]
+        split_ref = {"$ref": "split.split_id"}
+        train_args = {
+            "dataset_id": dataset_id,
+            "split_id": split_ref,
+            "preprocessor_id": {"$ref": "prep.preprocessor_id"},
+        }
+        return {"action": "run_tools", "steps": [
+            {"id": "split", "tool": "split_dataset", "arguments": {
+                "dataset_id": dataset_id, "target": "y", "strategy": "random",
+                "fractions": {"train": 0.6, "validation": 0.4 - test_fraction, "test": test_fraction},
+                "seed": 42,
+            }},
+            {"id": "prep", "tool": "fit_preprocessor", "arguments": {
+                "dataset_id": dataset_id, "split_id": split_ref, "target": "y",
+                "features": ["x"], "steps": [],
+            }},
+            {"id": "first", "tool": tool, "arguments": {**train_args, "model": models[0]}},
+            {"id": "second", "tool": tool, "arguments": {**train_args, "model": models[1]}},
+        ]}
+
+    result = run_miner(
+        decide, source=source, storage_dir=tmp_path / "artifacts",
+        goal="Compare candidates", profile_first=True,
+    )
+    test = result["test_evaluation"]
+    if test_fraction:
+        assert test_reads == ["test"]
+        assert test["attempt_id"] == result["selected_attempt_id"]
+        assert test["partition"] == "test"
+        assert test["status"] == "ok"
+        assert test["rows"] == 6
+        assert metric in test["metrics"] and metric in test["baseline"]
+    else:
+        assert test_reads == []
+        assert test is None
