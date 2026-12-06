@@ -136,7 +136,11 @@ def main():
     runs_dir.mkdir(exist_ok=True)
     run_dir = Path(mkdtemp(prefix="run-", dir=runs_dir))
 
+    started = time.perf_counter()
+    model_seconds = 0.0
+
     def decide(prompt, state):
+        nonlocal model_seconds
         latest = state["latest"]
         if "failure" in latest:
             failure = latest["failure"]
@@ -149,11 +153,15 @@ def main():
             f"({state['remaining_tool_turns']} tool turns left)…",
             flush=True,
         )
-        return model_decide(
-            prompt + "\nFor default import settings, call load_dataset with "
-            '"arguments": {}. MINER already has the uploaded file.',
-            state,
-        )
+        model_start = time.perf_counter()
+        try:
+            return model_decide(
+                prompt + "\nFor default import settings, call load_dataset with "
+                '"arguments": {}. MINER already has the uploaded file.',
+                state,
+            )
+        finally:
+            model_seconds += time.perf_counter() - model_start
 
     print(f"Run directory: {run_dir}", flush=True)
     payload = run_miner(
@@ -166,6 +174,9 @@ def main():
         profile_first=True,
     )
 
+    elapsed = time.perf_counter() - started
+    payload["timing"] = {"total_seconds": round(elapsed, 3), "model_seconds": round(model_seconds, 3)}
+    print(f"Mining run: {elapsed:.1f}s including {model_seconds:.1f}s waiting for the model.")
     result_path = run_dir / "result.json"
     result_path.write_text(
         json.dumps(

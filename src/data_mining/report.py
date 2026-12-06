@@ -22,6 +22,7 @@ _ROW_SCOPE = {
     "association": ("transactions", "transactions"),
     "profiling": ("profiled dataset", "rows"),
     "aggregation": ("aggregated dataset", "source_rows"),
+    "distribution": ("profiled dataset", "source_rows"),
 }
 
 

@@ -4,6 +4,20 @@
 
 MINER is a tool-augmented agentic architecture pairing a fine-tuned LLM with dual retrieval modules (RAG + Web Search) and a deterministic CSV data mining engine to execute statistical ML pipelines, render interactive analytics dashboards, and deliver context-grounded summaries.
 
+## Run the local chat
+
+From the repository root, using the Python environment set up below:
+
+```powershell
+.\.venv\Scripts\python.exe .\run_miner_web.py
+```
+
+Open [MINER chat](http://127.0.0.1:8765). In **Settings**, choose a model for Main, Data mining, and Dashboard. Each role can use an installed Ollama model or its own OpenAI-compatible API connection. For that role, enter the base URL, optional key, and the provider’s exact model ID. Enable JSON mode if the provider supports it.
+
+MINER profiles an attached CSV or XLSX before the main model plans the analysis. The main model uses the profile and recent messages to brief the mining model. The dashboard model then receives a presentation brief and the completed analysis results. New analyses include a dashboard by default, and you can follow up on the results in the same chat. The dashboard model writes the HTML, CSS, and JavaScript for each run using the available mining results. MINER embeds this source in a sandbox directly in the chat and provides the chat palette and a pinned, local Chart.js bundle. External resources are blocked. Open Activity to see elapsed time by phase. If dashboard generation fails, the analysis and its results remain available.
+
+Settings, uploads, and run artifacts are kept in the ignored `.miner-chat` directory. Chat history is stored in the browser. Windows uses DPAPI to protect saved keys under your Windows account. On other platforms, keys stay in memory until the server stops. With a remote provider selected, relevant prompts and analysis context are sent to that provider.
+
 ## Set up the CLI
 
 From the repository root in PowerShell, create a Python 3.12 environment and install the project dependencies:

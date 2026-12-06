@@ -201,3 +201,66 @@ def test_reasoning_selects_full_aggregation_after_bounded_preview(tmp_path):
     assert aggregate["output"] == result["final_result"]
     assert "conclusion" not in result
     json.dumps(result, allow_nan=False)
+
+
+def test_histogram_measures_numeric_columns_on_registered_data(tmp_path):
+    from src.data_mining.distribution import histogram_dataset
+
+    source = tmp_path / "measurements.csv"
+    source.write_text("reading,constant,kind\n0,7,A\n2,7,A\n4,7,B\n,7,B\n", encoding="utf-8")
+    dataset_id = load_dataset(source, tmp_path)["dataset_id"]
+    result = histogram_dataset(tmp_path, dataset_id, columns=["reading", "constant"], bins=2)
+    reading, constant = result["distributions"]
+    assert result["source_rows"] == 4
+    assert reading["rows"] == [
+        {"lower": 0.0, "upper": 2.0, "count": 1},
+        {"lower": 2.0, "upper": 4.0, "count": 2},
+    ]
+    assert reading["excluded_rows"] == 1
+    assert constant["rows"] == [{"lower": 7.0, "upper": 7.0, "count": 4}]
+    with pytest.raises(ValueError, match="must be numeric"):
+        histogram_dataset(tmp_path, dataset_id, columns=["kind"])
+
+
+def test_calendar_shares_and_threshold_count(dataset, tmp_path):
+    _, dataset_id = dataset
+    count_if = {"name": "above", "operation": "count_if", "column": "value",
+                "condition": {"operator": "gt", "value": 5}}
+    result = aggregate_dataset(
+        tmp_path, dataset_id, group_by=["date"],
+        time_bucket={"column": "date", "interval": "day_type", "format": "%d/%m/%Y"},
+        sort_by="date",
+        metrics=[{"name": "trip_count", "operation": "count"},
+                 {"name": "share", "operation": "row_share"}, count_if],
+    )
+    assert result["rows"] == [
+        {"date": "Weekday", "trip_count": 3, "share": 3 / 7, "above": 0},
+        {"date": "Weekend", "trip_count": 3, "share": 3 / 7, "above": 2},
+        {"date": None, "trip_count": 1, "share": 1 / 7, "above": 1},
+    ]
+    result = aggregate_dataset(tmp_path, dataset_id, group_by=[], metrics=[count_if])
+    assert result["rows"] == [{"above": 3}]
+    not_equal = {**count_if, "condition": {"operator": "ne", "value": 5}}
+    result = aggregate_dataset(tmp_path, dataset_id, group_by=[], metrics=[not_equal])
+    assert result["rows"] == [{"above": 5}]
+
+
+def test_independent_steps_survive_a_failed_call_and_reuse_results(dataset, tmp_path):
+    from src.data_mining.reasoning_loop import MiningRun
+
+    source, _ = dataset
+    run = MiningRun(source, tmp_path / "artifacts", "Count and rank groups")
+    loaded = run.profile_source()
+    args = {"dataset_id": loaded["outputs"]["load"]["dataset_id"], "group_by": ["group"],
+            "metrics": [{"name": "trips", "operation": "count"}], "sort_by": "group"}
+    state = run.run_steps([
+        {"id": "invalid", "tool": "aggregate_dataset", "arguments": {**args, "sort_by": "typo"}},
+        {"id": "valid", "tool": "aggregate_dataset", "arguments": args},
+        {"id": "valid", "tool": "aggregate_dataset", "arguments": args},
+        {"id": "repeated", "tool": "aggregate_dataset", "arguments": args},
+    ])
+    assert state["failure"]["step"] == "invalid"
+    valid = state["outputs"]["valid"]
+    assert [row["group"] for row in valid["rows"]] == ["A", "B", None]
+    assert state["outputs"]["repeated"] == {**valid, "reused": True}
+    assert sum(operation["tool"] == "aggregate_dataset" for operation in run.operations) == 1

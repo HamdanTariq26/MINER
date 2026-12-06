@@ -20,6 +20,11 @@ from urllib.request import Request, urlopen
 import pandas as pd
 
 
+class ModelOutputLimit(ValueError):
+    """A provider stopped before finishing its structured response."""
+
+
+
 def encode_temporal(value):
     if value is pd.NaT:
         return None

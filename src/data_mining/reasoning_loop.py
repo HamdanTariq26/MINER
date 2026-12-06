@@ -26,8 +26,10 @@ from src.algorithms.association import (
 from src.algorithms.classification import CLASSIFIERS, train_classifier
 from src.algorithms.clustering import CLUSTERERS, cluster_dataset
 from src.algorithms.regression import REGRESSORS, train_regressor
+from src.data_mining.ollama_adapter import ModelOutputLimit
 from src.data_mining.aggregation import aggregate_dataset
 from src.data_mining.cleaning import clean_dataset
+from src.data_mining.distribution import histogram_dataset
 from src.data_mining.evaluation import evaluate_result, evaluate_test
 from src.data_mining.loader import load_dataset
 from src.data_mining.preprocessing import fit_preprocessor
@@ -50,7 +52,7 @@ Return exactly one JSON object per turn with one of these actions:
   {"id":"step_name","tool":"tool_name","arguments":{}}
 ]}
 
-{"action":"completed","selected_attempt_id":"attempt-2",
+{"action":"completed","selected_attempt_id":"existing_attempt_id",
  "goal_status":"met"}
 
 PLAN AND EXECUTE
@@ -81,7 +83,8 @@ PLAN AND EXECUTE
   both partitions are weak. Keep the comparison split fixed and stop when
   further trials are unlikely to help. Honor explicit candidate constraints.
 - Use profiling for descriptive evidence and aggregate_dataset for measured
-  group comparisons or trends. Use the requested grouping and time interval.
+  group comparisons or trends. Use histogram_dataset for measured numeric
+  distributions. Use the requested grouping and time interval.
   Reuse a matching profile, split, or fitted preprocessor already in state.
 
 FOLLOW THE TOOL CONTRACT
@@ -123,6 +126,7 @@ TOOLS = {
         load_dataset,
         profile_loaded_dataset,
         aggregate_dataset,
+        histogram_dataset,
         clean_dataset,
         split_dataset,
         fit_preprocessor,
@@ -153,17 +157,24 @@ TOOL_GUIDE = {
         "Profile a registered dataset. engine is pandas or streaming. "
         "Use streaming for larger datasets. Returns dataset-wide statistics."
     ),
+    "histogram_dataset": (
+        "Measure distributions of numeric columns in equal-width bins. Pass exact column "
+        "names and optional bins. Output contains distributions[].rows with lower, upper, "
+        "and count. Counts use all finite values in the registered dataset."
+    ),
     "aggregate_dataset": (
         'Compare groups or time periods. group_by is a list of column names '
         '(empty for a dataset-wide summary). metrics is a list of objects '
-        'like {"name":"average","operation":"mean","column":"amount"}. '
-        'Operations: count, sum, mean, median, min, max, std (sample). '
+        'with name, operation, and an exact column name where required. '
+        'Operations: count, sum, mean, median, min, max, std (sample), count_if. '
         'Count without column counts rows; with column it counts nonmissing values. '
-        'For time grouping use time_bucket={"column":"date","interval":"month"} '
+        'row_share divides each group row count by all dataset rows and takes no column. '
+        'count_if counts nonmissing numeric values meeting condition {operator: gt/gte/lt/lte/eq/ne, value: number}. '
+        'For time grouping, time_bucket needs a date column and interval. '
         'and include that column in group_by. Intervals: day, week (Monday start), '
-        'month, quarter, year. Dates are bucketed in UTC. Add time_bucket.format '
+        'month, quarter, year, weekday (Monday=0), day_type (Weekday or Weekend). Dates are bucketed in UTC. Add time_bucket.format '
         'for non-ISO strings, e.g. "%d/%m/%Y". Missing keys form their own group. '
-        'Use sort_by with a metric name and descending=true to rank groups. '
+        'Use sort_by with a group column for chronological order, or a metric and descending=true to rank groups. '
         'The model sees up to 24 rows, with the full table saved in the result.'
     ),
     "clean_dataset": (
@@ -278,11 +289,12 @@ def resolve_refs(value, outputs):
 
 
 class MiningRun:
-    def __init__(self, source, storage_dir, goal, target_unit=None):
+    def __init__(self, source, storage_dir, goal, target_unit=None, on_progress=None):
         self.source = Path(source)
         self.storage_dir = storage_dir
         self.goal = goal
         self.target_unit = target_unit
+        self.on_progress = on_progress
         self.datasets = {}
         self.splits = {}
         self.preprocessors = {}
@@ -290,6 +302,25 @@ class MiningRun:
         self.results = {}
         self.operations = []
         self.test_candidates = {}
+        self.initial_profile = None
+
+    def profile_source(self):
+        """Load and profile the source once before model planning."""
+        latest = self.run_steps([
+            {"id": "load", "tool": "load_dataset", "arguments": {}},
+            {
+                "id": "profile", "tool": "profile_loaded_dataset",
+                "arguments": {
+                    "dataset_id": {"$ref": "load.dataset_id"},
+                    "engine": "streaming",
+                },
+            },
+        ])
+        if "failure" in latest:
+            failure = latest["failure"]
+            raise ValueError(f"Initial {failure['tool']} failed: {failure['error']}")
+        self.initial_profile = latest["outputs"]["profile"]
+        return latest
 
     def state(self, latest, remaining):
         return {
@@ -301,9 +332,45 @@ class MiningRun:
             "splits": self.splits,
             "preprocessors": self.preprocessors,
             "previous_attempts": self.history,
+            "successful_attempts": {
+                operation["attempt_id"]: {"tool": operation["tool"], "step": operation["step"]}
+                for operation in self.operations if "attempt_id" in operation
+            },
+            **({"initial_profile": self.initial_profile}
+               if self.initial_profile is not None and "profile" not in latest.get("outputs", {}) else {}),
             "latest": latest,
             "remaining_tool_turns": remaining,
         }
+
+    @staticmethod
+    def analysis_preview(tool, output, attempt_id):
+        if tool == "aggregate_dataset":
+            return {
+                **output,
+                "attempt_id": attempt_id,
+                "rows": output["rows"][:24],
+                "rows_truncated": output["group_count"] > 24,
+            }
+
+        if tool == "histogram_dataset":
+            return {"attempt_id": attempt_id, **output}
+
+        model_profile = output.copy()
+        correlations = model_profile.get("correlations")
+        if correlations:
+            columns = correlations["columns"]
+            matrix = correlations["matrix"]
+            model_profile["correlations"] = {
+                "method": correlations["method"],
+                "truncated": correlations["truncated"],
+                "pairs": [
+                    {"left": left, "right": right, "r": matrix[i][j]}
+                    for i, left in enumerate(columns)
+                    for j, right in enumerate(columns[i + 1:], start=i + 1)
+                ],
+            }
+
+        return {"attempt_id": attempt_id, **model_profile}
 
     def execute(self, tool, args):
         if tool not in TOOLS:
@@ -341,7 +408,7 @@ class MiningRun:
         output = fn(**call)
         full_output = output
 
-        if tool in {"profile_loaded_dataset", "aggregate_dataset"}:
+        if tool in {"profile_loaded_dataset", "aggregate_dataset", "histogram_dataset"}:
             attempt_id = f"attempt-{len(self.history) + 1}"
             if tool == "aggregate_dataset":
                 evaluation = {
@@ -352,6 +419,12 @@ class MiningRun:
                 inputs = {
                     key: output[key] for key in ("group_by", "time_bucket", "metrics")
                 }
+            elif tool == "histogram_dataset":
+                evaluation = {
+                    "task": "distribution", "source_rows": output["source_rows"],
+                    "columns": len(output["distributions"]),
+                }
+                inputs = {"columns": args["columns"]}
             else:
                 summary = output["dataset"]
                 evaluation = {
@@ -375,30 +448,7 @@ class MiningRun:
                 "outcome": evaluation,
             })
             self.results[attempt_id] = {"report": report, "final_result": output}
-            if tool == "aggregate_dataset":
-                return {
-                    **output,
-                    "attempt_id": attempt_id,
-                    "rows": output["rows"][:24],
-                    "rows_truncated": output["group_count"] > 24,
-                }, full_output
-
-            model_profile = output.copy()
-            correlations = model_profile.get("correlations")
-            if correlations:
-                columns = correlations["columns"]
-                matrix = correlations["matrix"]
-                model_profile["correlations"] = {
-                    "method": correlations["method"],
-                    "truncated": correlations["truncated"],
-                    "pairs": [
-                        {"left": left, "right": right, "r": matrix[i][j]}
-                        for i, left in enumerate(columns)
-                        for j, right in enumerate(columns[i + 1:], start=i + 1)
-                    ],
-                }
-
-            return {"attempt_id": attempt_id, **model_profile}, full_output
+            return self.analysis_preview(tool, output, attempt_id), full_output
 
         if tool in TASKS:
             raw = output[1] if isinstance(output, tuple) else output
@@ -439,6 +489,8 @@ class MiningRun:
 
     def record_result(self, tool, args, raw):
         task = TASKS[tool]
+        if self.on_progress:
+            self.on_progress(f"evaluate_{task}")
         evaluation = evaluate_result(task, raw)
         attempt_id = f"attempt-{len(self.history) + 1}"
         target = None
@@ -494,25 +546,45 @@ class MiningRun:
             raise ValueError("run_tools requires a nonempty steps list.")
 
         # Check the sequence structure before creating any artifacts.
-        seen = set()
+        unique_steps = {}
         for step in steps:
             if not isinstance(step, dict) or set(step) != {"id", "tool", "arguments"}:
                 raise ValueError("Each step requires id, tool, and arguments.")
             name = step["id"]
-            if not isinstance(name, str) or not name.isidentifier() or name in seen:
+            if not isinstance(name, str) or not name.isidentifier():
                 raise ValueError("Step IDs must be unique identifiers.")
             if not isinstance(step["tool"], str) or step["tool"] not in TOOLS:
                 raise ValueError(f"Unknown tool: {step['tool']!r}")
             if not isinstance(step["arguments"], dict):
                 raise ValueError("Tool arguments must be an object.")
-            seen.add(name)
+            if name in unique_steps and unique_steps[name] != step:
+                raise ValueError(f"Step ID {name!r} identifies different tool calls.")
+            unique_steps[name] = step
 
         outputs = {}
-        for step in steps:
+        failures = []
+        for step in unique_steps.values():
             tool = step["tool"]
             args = step["arguments"]
             try:
                 args = resolve_refs(args, outputs)
+                repeated = next((attempt for attempt in self.history
+                                 if "error" in attempt and attempt["tool"] == tool
+                                 and attempt["arguments"] == args), None)
+                if repeated:
+                    failure = {**repeated, "step": step["id"],
+                               "error": f"Identical call already failed. Correct its arguments: {repeated['error']}"}
+                    failures.append(failure)
+                    continue
+                reusable = next((attempt for attempt in self.history if "error" not in attempt
+                                 and attempt["tool"] == tool and attempt["arguments"] == args), None)
+                if reusable and tool in {"aggregate_dataset", "histogram_dataset", "profile_loaded_dataset"}:
+                    prior = self.results[reusable["attempt_id"]]["final_result"]
+                    preview = self.analysis_preview(tool, prior, reusable["attempt_id"])
+                    outputs[step["id"]] = {**preview, "reused": True}
+                    continue
+                if self.on_progress:
+                    self.on_progress(tool)
                 preview, full_output = self.execute(tool, args)
                 outputs[step["id"]] = preview
                 operation = {
@@ -536,8 +608,25 @@ class MiningRun:
                     "error": f"{type(exc).__name__}: {exc}",
                 }
                 self.history.append(failure)
-                return {"outputs": outputs, "failure": failure}
-        return {"outputs": outputs}
+                failures.append(failure)
+        state = {"outputs": outputs}
+        if failures:
+            state["failure"] = failures[0]
+        if len(failures) > 1:
+            state["failures"] = failures
+        return state
+
+    def complete_partial(self, error):
+        """Keep recorded evidence if the model cannot finish the run."""
+        attempts = [operation for operation in self.operations if "attempt_id" in operation]
+        preferred = next((op for op in reversed(attempts) if op["tool"] != "profile_loaded_dataset"), None)
+        selected = preferred or (attempts[-1] if attempts else None)
+        result = self.complete({
+            "selected_attempt_id": selected["attempt_id"] if selected else None,
+            "goal_status": "partially_met" if selected else "unmet",
+        })
+        result["completion_error"] = str(error)
+        return result
 
     def complete(self, decision):
         selected = decision["selected_attempt_id"]
@@ -555,6 +644,8 @@ class MiningRun:
 
         test_evaluation = None
         if selected in self.test_candidates:
+            if self.on_progress:
+                self.on_progress("evaluate_test")
             task, estimator, baseline_prediction, source = self.test_candidates[selected]
             test_evaluation = {"attempt_id": selected, "task": task, "partition": "test"}
             try:
@@ -583,43 +674,69 @@ class MiningRun:
 
 def run_miner(
     decide, *, source, storage_dir, goal, target_unit=None,
-    max_tool_turns=12, profile_first=False,
+    max_tool_turns=12, profile_first=False, on_progress=None,
 ):
     """decide(prompt, state) returns a parsed JSON action dictionary."""
     if type(max_tool_turns) is not int or max_tool_turns < 0:
         raise ValueError("max_tool_turns must be a nonnegative integer.")
+    run = MiningRun(source, storage_dir, goal, target_unit, on_progress)
+    latest = run.profile_source() if profile_first else {}
+    return continue_mining(run, decide, latest=latest, max_tool_turns=max_tool_turns)
 
-    run = MiningRun(source, storage_dir, goal, target_unit)
-    latest = {}
-    if profile_first:
-        latest = run.run_steps([
-            {"id": "load", "tool": "load_dataset", "arguments": {}},
-            {
-                "id": "profile",
-                "tool": "profile_loaded_dataset",
-                "arguments": {
-                    "dataset_id": {"$ref": "load.dataset_id"},
-                    "engine": "streaming", # Use streaming for larger datasets. Returns dataset-wide statistics.
-                },
-            },
-        ])
-        if "failure" in latest:
-            failure = latest["failure"]
-            raise ValueError(f"Initial {failure['tool']} failed: {failure['error']}")
+
+def continue_mining(run, decide, *, latest, max_tool_turns, check_coverage=None):
+    if type(max_tool_turns) is not int or max_tool_turns < 0:
+        raise ValueError("max_tool_turns must be a nonnegative integer.")
+    coverage = None
+    audited_operations = -1
     for remaining in range(max_tool_turns, -1, -1):
         state = deepcopy(run.state(latest, remaining))
-        decision = decide(SYSTEM_PROMPT, state)
+        if coverage is not None:
+            state["coverage"] = coverage
+        try:
+            decision = decide(SYSTEM_PROMPT, state)
+        except ModelOutputLimit as exc:
+            if remaining:
+                latest = {"decision_error": str(exc)}
+                continue
+            partial = run.complete_partial(exc)
+            return {**partial, "coverage": coverage} if coverage is not None else partial
+        except (OSError, ValueError) as exc:
+            if remaining == 0 and run.results:
+                partial = run.complete_partial(exc)
+                return {**partial, "coverage": coverage} if coverage is not None else partial
+            raise
         try:
             if not isinstance(decision, dict):
                 raise ValueError("Return a JSON action object.")
             if decision.get("action") == "completed":
-                return run.complete(decision)
+                if check_coverage is None or not run.results:
+                    return run.complete(decision)
+                selected = decision.get("selected_attempt_id")
+                if not isinstance(selected, str) or selected not in run.results:
+                    raise ValueError("Select an existing successful attempt_id.")
+                if audited_operations != len(run.operations):
+                    coverage = check_coverage()
+                    audited_operations = len(run.operations)
+                missing = [entry for entry in coverage if entry["attempt_id"] is None]
+                if missing and remaining:
+                    latest = {"decision_error": "Coverage is incomplete. Use the coverage gaps to run missing computations."}
+                    continue
+                if missing and decision.get("goal_status") == "met":
+                    decision = {**decision, "goal_status": "partially_met"}
+                return {**run.complete(decision), "coverage": coverage}
             if decision.get("action") != "run_tools":
                 raise ValueError("Choose run_tools or completed.")
             if remaining == 0:
                 raise ValueError("The last turn must select completed.")
+            before = len(run.operations)
             latest = run.run_steps(decision.get("steps"))
+            if (remaining > 1 and check_coverage and latest.get("failure")
+                    and len(run.operations) == before and audited_operations != before):
+                coverage = check_coverage()
+                audited_operations = before
         except (KeyError, TypeError, ValueError) as exc:
             if remaining == 0:
-                raise ValueError(f"Invalid final MINER decision: {exc}") from exc
+                partial = run.complete_partial(exc)
+                return {**partial, "coverage": coverage} if coverage is not None else partial
             latest = {"decision_error": str(exc)}
