@@ -32,6 +32,7 @@ def test_cli_runs_generated_code_only_in_sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(run_dashboard_cli, "ollama_decider", provider)
     monkeypatch.setattr("sys.argv", [
         "run_dashboard_cli.py", str(result), "--brief", "Show the results",
+        "--model", "qwen3.8:27b", "--max-output-tokens", "8192",
     ])
     run_dashboard_cli.main()
     page = result.with_name("dashboard.html").read_text(encoding="utf-8")
@@ -71,3 +72,67 @@ def test_dashboard_reports_truncated_ollama_response(monkeypatch):
     )
     with pytest.raises(ValueError, match="truncated.*8192-token"):
         decide("Generate dashboard", {})
+
+
+def test_dashboard_binds_nested_measured_rows_before_rendering():
+    from src.dashboard.codegen import generate_dashboard_with_layout
+
+    result = {"operations": [{"tool": "histogram_dataset", "output": {
+        "distributions": [{"column": "measurement", "rows": [
+            {"lower": 0, "upper": 2, "count": 3}, {"lower": 2, "upper": 4, "count": 5},
+        ]}],
+    }}]}
+
+    def build(fields):
+        def decide(prompt, state, schema):
+            if "charts" in state:
+                return {"title": "Measured distribution",
+                        "html": '<meta name="viewport" content="width=device-width">'
+                                + state["charts"][0]["placeholder"]}
+            assert state["row_sources"][-1]["path"] == ["distributions", 0, "rows"]
+            return {
+                "title": "Measured distribution",
+                "charts": [{
+                    "source": state["row_sources"][-1]["source_id"],
+                    "kind": "bar", "fields": fields, "x_label": "Bin lower bound", "y_label": "Count",
+                }],
+            }
+        return generate_dashboard_with_layout(decide, brief="Show the distribution", result=result)
+
+    dashboard = build(["lower", "count"])
+    assert dashboard["charts"][0]["rows"] == [[0, 3], [2, 5]]
+    with pytest.raises(ValueError, match="must use fields"):
+        build(["lower", "missing_count"])
+
+
+def test_invalid_full_document_and_duplicate_tabs_fall_back_to_measured_views():
+    from src.dashboard.codegen import generate_dashboard_with_layout, render_code_preview
+
+    source = {"operations": [{"tool": "aggregate_dataset", "output": {
+        "rows": [{"pickup_hour": 4, "count": 2}, {"pickup_hour": 18, "count": 9},
+                 {"pickup_hour": 6, "count": 3}, {"pickup_hour": 19, "count": 9}],
+    }}]}
+    layout_calls = []
+
+    def decide(prompt, state, schema):
+        if "charts" not in state:
+            declaration = {"source": "source_1", "kind": "bar", "fields": ["pickup_hour", "count"],
+                           "x_label": "Hour", "y_label": "Trips"}
+            return {"title": "Trip volume", "charts": [declaration, declaration]}
+        layout_calls.append(state["brief"])
+        assert state["charts"][0]["evidence"][0]["max"] == {
+            "value": 9, "groups": [18, 19], "group_count": 2,
+        }
+        slots = "".join(chart["placeholder"] for chart in state["charts"])
+        if len(layout_calls) == 1:
+            return {"title": "Trip volume", "html": "<!doctype html><html>" + slots + "</html>"}
+        return {"title": "Trip volume", "html": '<button id="view1"></button><section id="view1">'
+                + slots + "</section>"}
+
+    dashboard = generate_dashboard_with_layout(decide, brief="Test", result=source)
+    assert dashboard["charts"][0]["rows"] == [[4, 2], [6, 3], [18, 9], [19, 9]]
+    assert len(layout_calls) == 2 and "document declaration" in layout_calls[1]
+    assert 'data-miner-view="panel-miner-chart-2"' in dashboard["html"]
+    page = render_code_preview(dashboard, hosted=True)
+    assert "<iframe" not in page
+    assert page.count("<!doctype html>") == 1

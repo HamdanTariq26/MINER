@@ -14,11 +14,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("result", type=Path)
     parser.add_argument("--brief", required=True)
-    parser.add_argument("--model", default="qwen3.8:27b")
+    parser.add_argument("--model", default="qwen3-coder:30b")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--mode", choices=("code", "spec"), default="code")
     parser.add_argument("--timeout", type=int, default=900, help="Ollama timeout in seconds")
-    parser.add_argument("--max-output-tokens", type=int, default=8192, help="Code generation token limit")
+    parser.add_argument("--max-output-tokens", type=int, default=32000, help="Code generation token limit")
     args = parser.parse_args()
     if not 0 < args.max_output_tokens < 32_768:
         parser.error("--max-output-tokens must be between 1 and 32767.")

@@ -17,3 +17,6 @@ htmlcov/
 .env
 .env.*
 !.env.example
+
+# Local MINER chat settings, uploads, and runs
+.miner-chat/

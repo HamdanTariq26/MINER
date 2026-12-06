@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MINER</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/chat.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside id="sidebar" aria-label="Chat sidebar">
+      <div class="brand">MINER</div>
+      <button id="new-chat" class="new-chat"><span aria-hidden="true">＋</span> New chat</button>
+      <div class="history-label">Chats</div>
+      <nav id="history" aria-label="Chats"></nav>
+      <button id="settings-open" class="settings-open"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Settings</button>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <button id="menu" class="icon-button" aria-label="Toggle chat sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M9 4v16" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <span id="chat-title">New chat</span>
+      </header>
+
+      <div id="scroll">
+        <section id="welcome">
+          <h1>What are we analyzing?</h1>
+          <p>Ask a question or attach a dataset to get started.</p>
+        </section>
+        <div id="messages"></div>
+      </div>
+
+      <div class="composer-area">
+        <form id="composer">
+          <div id="attachment" hidden></div>
+          <label class="sr-only" for="prompt">Message MINER</label>
+          <textarea id="prompt" rows="1" maxlength="200000" placeholder="Message MINER"></textarea>
+          <div class="composer-actions">
+            <label class="attach icon-button" title="Attach a CSV or Excel file">
+              <input id="file" type="file" accept=".csv,.xlsx" class="sr-only">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              <span>Attach data</span>
+            </label>
+            <button class="send icon-button" id="send" type="submit" aria-label="Send message"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </form>
+        <p id="notice" role="status"></p>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="settings">
+    <form id="settings-form">
+      <header class="dialog-header"><h2>Settings</h2><button type="button" id="settings-close" class="icon-button" aria-label="Close settings">×</button></header>
+      <div class="dialog-body">
+        <div class="section-heading"><h3>Models</h3><button type="button" id="refresh" class="subtle">Refresh Ollama models</button></div>
+        <p id="ollama-status" class="setting-note"></p>
+        <div id="roles"></div>
+        <p class="setting-note">Keys stay on this computer. API providers receive prompts and relevant analysis data when selected.</p>
+        <section class="settings-section">
+          <h3>Chat and analysis</h3>
+          <div class="columns">
+            <label>History limit (characters)<input id="history-limit" type="number" min="1000" placeholder="Available context"></label>
+            <label>Mining tool turns<input id="tool-turns" type="number" min="1" max="32" required></label>
+          </div>
+          <p class="setting-note">Leave a limit blank to use the available model capacity. Context is shared by input and output.</p>
+        </section>
+      </div>
+      <footer class="dialog-footer"><p id="settings-status" role="status"></p><button id="save-settings" class="primary" type="submit">Save settings</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>
