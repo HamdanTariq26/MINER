@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard preview</title>
+<style>
+  :root { color-scheme: light; font: 16px system-ui; color: #182934; background: #eef4f5; }
+  body { max-width: 72rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
+  h1 { letter-spacing: -.04em; }
+  details { background: white; border: 1px solid #c8d8dc; border-radius: .65rem; margin: 1rem 0; }
+  summary { padding: 1rem; cursor: pointer; font-weight: 650; }
+  section { padding: 0 1rem 1rem; overflow: auto; }
+  label { display: inline-block; margin: 0 1rem 1rem 0; }
+  select, input { font: inherit; margin-left: .5rem; max-width: 100%; }
+  canvas { width: 100%; height: 350px; display: block; }
+  output { display: block; min-height: 1.5em; overflow-wrap: anywhere; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .45rem .65rem; border-bottom: 1px solid #dbe5e8; }
+  .control { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+</style>
+<h1 id="title"></h1>
+<main id="views"></main>
+<script type="application/json" id="dashboard">{{MINER_DASHBOARD}}</script>
+<script>
+"use strict";
+const dashboard = JSON.parse(document.querySelector("#dashboard").textContent);
+const root = document.querySelector("#views");
+const palette = ["#246887", "#aa4b30", "#487550", "#7955a1", "#9a681c"];
+
+function element(parent, tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+function draw(canvas, type, rows, series) {
+  const ctx = canvas.getContext("2d");
+  const width = Math.max(1, canvas.clientWidth);
+  const height = Math.max(1, canvas.clientHeight);
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  ctx.scale(scale, scale);
+  const hits = [];
+  if (!rows.length) {
+    ctx.fillText("No matching rows", 16, 24);
+    return hits;
+  }
+  if (type === "pie") {
+    const x = width / 2, y = height / 2, radius = Math.min(x, y) * .82;
+    const total = rows.reduce((sum, row) => sum + row[1], 0);
+    let start = 0;
+    for (const [index, row] of rows.entries()) {
+      const end = start + (total ? row[1] / total : 0) * Math.PI * 2;
+      ctx.fillStyle = palette[index % palette.length];
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.arc(x, y, radius, start, end);
+      ctx.fill();
+      const lower = start;
+      hits.push({row, contains(px, py) {
+        if (Math.hypot(px - x, py - y) > radius) return false;
+        const angle = (Math.atan2(py - y, px - x) + Math.PI * 2) % (Math.PI * 2);
+        return angle >= lower && angle < end;
+      }});
+      start = end;
+    }
+    return hits;
+  }
+  const left = 65, right = Math.max(66, width - 22), top = 18, bottom = height - 48;
+  let low = type === "bar" ? 0 : Infinity, high = type === "bar" ? 0 : -Infinity;
+  let xLow = Infinity, xHigh = -Infinity;
+  for (const row of rows) {
+    low = Math.min(low, row[series]);
+    high = Math.max(high, row[series]);
+    if (type === "scatter") {
+      xLow = Math.min(xLow, row[0]);
+      xHigh = Math.max(xHigh, row[0]);
+    }
+  }
+  if (low === high) { low -= 1; high += 1; }
+  const yAt = value => bottom - (value - low) / (high - low) * (bottom - top);
+  const slot = (right - left) / rows.length;
+  ctx.font = "12px system-ui";
+  for (let tick = 0; tick <= 4; tick++) {
+    const value = low + (high - low) * tick / 4;
+    const y = yAt(value);
+    ctx.strokeStyle = "#dbe5e8";
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+    ctx.fillStyle = "#182934";
+    ctx.fillText(Number(value.toPrecision(4)).toLocaleString(), 2, y + 4);
+  }
+  const points = rows.map((row, index) => ({
+    row,
+    x: type === "scatter" && xHigh !== xLow
+      ? left + (row[0] - xLow) / (xHigh - xLow) * (right - left)
+      : type === "scatter" ? (left + right) / 2 : left + (index + .5) * slot,
+    y: yAt(row[series]),
+  }));
+  ctx.fillStyle = ctx.strokeStyle = palette[0];
+  if (type === "line") {
+    ctx.beginPath();
+    points.forEach(({x, y}, i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  }
+  for (const {row, x, y} of points) {
+    const base = type === "bar" ? yAt(0) : y;
+    if (type === "bar") ctx.fillRect(x - slot * .36, Math.min(base, y), slot * .72, Math.abs(base - y));
+    else { ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill(); }
+    hits.push({row, contains(px, py) {
+      return Math.abs(px - x) <= (type === "bar" ? slot / 2 : 8)
+        && py >= Math.min(y, base) - 8 && py <= Math.max(y, base) + 8;
+    }});
+  }
+  ctx.fillStyle = "#182934";
+  ctx.textAlign = "center";
+  if (type === "scatter") {
+    for (let tick = 0; tick <= 4; tick++) {
+      const value = xLow + (xHigh - xLow) * tick / 4;
+      ctx.fillText(Number(value.toPrecision(4)).toLocaleString(), left + (right - left) * tick / 4, bottom + 18);
+      if (xLow === xHigh) break;
+    }
+  } else {
+    const stride = Math.max(1, Math.ceil(points.length / Math.max(1, Math.floor((right - left) / 90))));
+    points.forEach(({row, x}, index) => {
+      if (index % stride === 0) ctx.fillText(String(row[0] ?? "").slice(0, 16), x, bottom + 18);
+    });
+  }
+  return hits;
+}
+
+function mount(view) {
+  const panel = element(root, "details");
+  panel.open = view.id === dashboard.primary_view;
+  element(panel, "summary", view.title);
+  const section = element(panel, "section");
+  const controls = element(section, "div");
+  controls.className = "control";
+  const filter = element(element(controls, "label", "Filter rows"), "input");
+  filter.type = "search";
+  const chart = view.type !== "table";
+  const canvas = chart ? element(section, "canvas") : null;
+  if (canvas) {
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", view.title + " — " + view.fields.join(", "));
+  }
+  const hover = chart ? element(section, "output") : null;
+  const raw = chart ? element(section, "details") : section;
+  if (chart) element(raw, "summary", "View data");
+  const table = element(raw, "table");
+  const header = element(element(table, "thead"), "tr");
+  for (const name of view.fields) element(header, "th", name).scope = "col";
+  const body = element(table, "tbody");
+  let hits = [];
+  let offset = 0;
+  const pageSize = 50;
+  const pager = element(raw, "div");
+  const previous = element(pager, "button", "Previous rows");
+  const next = element(pager, "button", "Next rows");
+  const count = element(pager, "output");
+  let measure;
+  if (chart && view.type !== "pie") {
+    measure = element(element(controls, "label", "Measure"), "select");
+    view.fields.slice(1).forEach((name, index) => element(measure, "option", name).value = index + 1);
+    measure.addEventListener("change", update);
+  }
+  function update() {
+    if (!panel.open) return;
+    const query = filter.value.trim().toLowerCase();
+    const rows = query ? view.rows.filter(row => row.some(value => String(value ?? "").toLowerCase().includes(query))) : view.rows;
+    if (canvas) hits = draw(canvas, view.type, rows, Number(measure?.value || 1));
+    body.replaceChildren();
+    for (const row of rows.slice(offset, offset + pageSize)) {
+      const tr = element(body, "tr");
+      for (const value of row) element(tr, "td", String(value ?? ""));
+    }
+    count.textContent = rows.length ? (offset + 1) + "–" + Math.min(offset + pageSize, rows.length) + " of " + rows.length : "No matching rows";
+    previous.disabled = offset === 0;
+    next.disabled = offset + pageSize >= rows.length;
+  }
+  previous.addEventListener("click", () => { offset -= pageSize; update(); });
+  next.addEventListener("click", () => { offset += pageSize; update(); });
+  filter.addEventListener("input", () => { offset = 0; update(); });
+  panel.addEventListener("toggle", update);
+  if (canvas) {
+    canvas.addEventListener("pointermove", event => {
+      const bounds = canvas.getBoundingClientRect();
+      const hit = hits.find(item => item.contains(event.clientX - bounds.left, event.clientY - bounds.top));
+      hover.textContent = hit ? hit.row.map((value, i) => view.fields[i] + ": " + (value ?? "")).join(" · ") : "";
+    });
+    canvas.addEventListener("pointerleave", () => { hover.textContent = ""; });
+    new ResizeObserver(update).observe(canvas);
+  }
+  update();
+}
+
+document.querySelector("#title").textContent = dashboard.title;
+for (const view of dashboard.views) mount(view);
+if (!dashboard.views.length) element(root, "p", "No supported views are available.");
+for (const issue of dashboard.errors) {
+  element(root, "p", "View " + (issue.id || issue.index + 1) + " unavailable. " + issue.error);
+}
+</script>
+</html>
